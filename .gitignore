@@ -1,2 +1,13 @@
 *.gz
+
+# Local config holds your RPC endpoint / API key — NEVER commit it.
+# Copy config.example.yml → config.yml and fill in your own values.
 config.yml
+
+# Compiled binary
+lqsniper
+
+# SQLite position / sandbox databases (+ WAL sidecars)
+*.db
+*.db-wal
+*.db-shm

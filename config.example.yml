@@ -1,0 +1,57 @@
+# Copy this file to config.yml and fill in your own values.
+# config.yml is gitignored — keep your RPC endpoint / API keys out of version control.
+chains:
+  bnb:
+    name: "BNB Chain"
+    # A BSC WebSocket endpoint. A dedicated node (QuickNode / Alchemy / Ankr / your own)
+    # is strongly recommended — free tiers rate-limit during launch storms, and the
+    # honeypot check needs a node that supports eth_simulateV1.
+    websocket_url: "wss://YOUR_BSC_WEBSOCKET_ENDPOINT"
+    wnative_address: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"
+
+    # Base tokens we treat as "capital". A new pair is only a candidate if it's
+    # paired against one of these. Thresholds and sim sizes live per base.
+    base_tokens:
+      - symbol: "WBNB"
+        address: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"
+        decimals: 18
+        min_reserve: 3.0          # skip pairs with less base liquidity than this
+        max_reserve: 10.0         # …or more (established/whale pairs aren't our edge)
+        sim_buy_amount: 0.05      # paper/honeypot buy size, in this token's units
+      - symbol: "USDT"
+        address: "0x55d398326f99059fF775485246999027B3197955"
+        decimals: 18
+        min_reserve: 1800.0
+        max_reserve: 6000.0
+        sim_buy_amount: 30.0
+      - symbol: "USDC"
+        address: "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"
+        decimals: 18
+        min_reserve: 1800.0
+        max_reserve: 6000.0
+        sim_buy_amount: 30.0
+
+    # DEX factories to watch. `type` maps to a decoder in code.
+    factories:
+      - name: "PancakeSwap V2"
+        address: "0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73"
+        type: "pancake_v2"
+        router: "0x10ED43C718714eb63d5aA57B78B54704E256024E"  # swaps are simulated against this
+        max_tax_percent: 10        # reject if round-trip (buy+sell) loss exceeds this
+
+database: "lqsniper.db"   # SQLite file for positions + paper trades (one per instance)
+
+# Exit strategy (percentages + seconds). Sells fire in priority order:
+#   rug guard → stop loss → time exit → recover leg → trailing stop.
+exit:
+  stop_loss_percent: 25            # dump all if down this % vs entry
+  max_hold_seconds: 180            # dump all if older than this AND not yet de-risked
+  trailing_stop_percent: 25        # after recover, dump the free bag on this % drop from peak
+  rug_liquidity_drop_percent: 40   # dump all if base reserve falls this % from its peak (LP pull)
+  recover:
+    gain_percent: 100              # wait for ~2x so banking capital still leaves a free bag
+    base_percent: 110              # sell just enough to pull out capital + 10%
+
+telegram:                          # not yet wired (Phase 5)
+  bot_token: ""
+  chat_id: ""

@@ -43,7 +43,13 @@ CREATE TABLE IF NOT EXISTS sells (
     price       REAL NOT NULL,                -- base per token at this sell
     reason      TEXT NOT NULL                 -- e.g. 'take_profit_1', 'trailing_stop'
 );
-CREATE INDEX IF NOT EXISTS idx_sells_position ON sells(position_id);`
+CREATE INDEX IF NOT EXISTS idx_sells_position ON sells(position_id);
+
+CREATE TABLE IF NOT EXISTS blocklist (
+    address    TEXT PRIMARY KEY,        -- deployer EOA we refuse to buy from again
+    reason     TEXT NOT NULL,           -- why it's blocked, e.g. 'rug'
+    blocked_at TEXT NOT NULL
+);`
 
 // Position is the entry side plus running state. TokensRemaining shrinks as the
 // tiered exit fires; when it reaches zero the position is closed.
@@ -55,6 +61,7 @@ type Position struct {
 	Base            string // base token symbol (display)
 	BaseAddress     string // base token address; with Token (target addr) lets the monitor orient Sync reserves
 	Factory         string
+	Deployer        string // launcher EOA; transient (live path only, not persisted) — lets the monitor blocklist on a rug
 	Mode            string // "sandbox" | "live"
 	EntryTime       time.Time
 	BaseIn          *big.Int // base spent, wei
@@ -181,6 +188,46 @@ func (s *Store) OpenPositions() ([]Position, error) {
 		p.Tokens, _ = new(big.Int).SetString(tokens, 10)
 		p.TokensRemaining, _ = new(big.Int).SetString(remaining, 10)
 		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// AddBlockedDeployer persists a deployer EOA to the blocklist. Idempotent — a
+// deployer already blocked (e.g. a second rug) is left as-is, so the original
+// reason/time stand. Called asynchronously off the hot path.
+func (s *Store) AddBlockedDeployer(address, reason string, at time.Time) error {
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO blocklist (address, reason, blocked_at) VALUES (?, ?, ?)`,
+		address, reason, at.UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return fmt.Errorf("store: block deployer %s: %w", address, err)
+	}
+	return nil
+}
+
+// BlockedDeployers returns up to limit blocked addresses ordered after `after`
+// (exclusive) — keyset pagination over the address primary key. Pass "" for the
+// first page, then the last address of each page to get the next. The blocklist
+// only grows, so startup streams it in pages rather than loading the whole table
+// in one query.
+func (s *Store) BlockedDeployers(after string, limit int) ([]string, error) {
+	rows, err := s.db.Query(
+		`SELECT address FROM blocklist WHERE address > ? ORDER BY address LIMIT ?`,
+		after, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: blocked deployers: %w", err)
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var addr string
+		if err := rows.Scan(&addr); err != nil {
+			return nil, fmt.Errorf("store: scan blocked: %w", err)
+		}
+		out = append(out, addr)
 	}
 	return out, rows.Err()
 }

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"lqsniper/src/chain"
@@ -21,8 +22,9 @@ type Candidate struct {
 	Reserves *decoder.ReserveState // set by ReserveStage
 	Token    *chain.TokenInfo      // set by TokenStage
 
-	Score   int      // set by ScoreStage — total suspicion score
-	Signals []Signal // set by ScoreStage — which signals fired
+	Score    int            // set by ScoreStage — total suspicion score
+	Signals  []Signal       // set by ScoreStage — which signals fired
+	Deployer common.Address // set by ScoreStage — launcher EOA (tx.from of the pair-creation tx)
 }
 
 // ref returns the best identifier available for logging: the pair address once
@@ -33,4 +35,13 @@ func (c *Candidate) ref() string {
 		return "pair=" + c.Event.PairAddr.Hex()
 	}
 	return "tx=" + c.Raw.TxHash.Hex()
+}
+
+// deployerHex is the launcher address as a hex string, or "" when unknown (the
+// score stage couldn't fetch it). Keeps the zero address out of the blocklist.
+func (c *Candidate) deployerHex() string {
+	if c.Deployer == (common.Address{}) {
+		return ""
+	}
+	return c.Deployer.Hex()
 }

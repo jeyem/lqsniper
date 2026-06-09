@@ -4,10 +4,17 @@
 # Copy config.example.yml → config.yml and fill in your own values.
 config.yml
 
-# Compiled binary
+# Compiled binaries
 lqsniper
+keyimport
+
+# Wallet key material — raw private keys AND encrypted keystores. NEVER commit.
+*.key
+*.keystore
+wallet.json
 
 # SQLite position / sandbox databases (+ WAL sidecars)
 *.db
 *.db-wal
 *.db-shm
+*.log

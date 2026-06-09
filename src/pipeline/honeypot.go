@@ -26,16 +26,12 @@ type HoneypotStage struct {
 	factoryMap   map[string]config.FactoryConfig // lowercase factory address → factory config
 }
 
-func NewHoneypotStage(
-	client *ethclient.Client,
-	baseTokenMap map[string]config.BaseToken,
-	factoryMap map[string]config.FactoryConfig,
-) (*HoneypotStage, error) {
-	sim, err := honeypot.New(client)
-	if err != nil {
-		return nil, err
+func NewHoneypotStage(client *ethclient.Client, cfg *config.Config) *HoneypotStage {
+	return &HoneypotStage{
+		sim:          honeypot.New(client),
+		baseTokenMap: cfg.Chain.BaseTokenMap(),
+		factoryMap:   cfg.Chain.FactoryMap(),
 	}
-	return &HoneypotStage{sim: sim, baseTokenMap: baseTokenMap, factoryMap: factoryMap}, nil
 }
 
 func (s *HoneypotStage) Name() string { return "honeypot" }

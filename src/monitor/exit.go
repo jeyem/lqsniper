@@ -23,12 +23,13 @@ type signal struct {
 
 // seller turns signals into sell decisions for one position. It keeps only the
 // state a decision needs across ticks: the entry capital (sizes the recover
-// leg) and whether recover has fired (which arms the trailing stop). It decides;
-// it does not execute — the caller records or fires the returned decisions.
+// leg) and whether recover has already fired (so it fires at most once). The
+// trailing stop and time exit are always on regardless. It decides; it does not
+// execute — the caller records or fires the returned decisions.
 type seller struct {
 	cfg       config.ExitConfig
 	entryBase *big.Int // base capital spent at entry, wei — sizes the recover sell
-	recovered bool     // recover leg fired → trailing stop armed, time exit disabled
+	recovered bool     // recover leg already fired → don't fire it again
 }
 
 func newSeller(cfg config.ExitConfig, entryBase *big.Int) *seller {
@@ -46,9 +47,10 @@ type decision struct {
 //	rug guard → stop loss → time exit → recover leg → trailing stop.
 //
 // The first three are emergencies/floors that dump everything held and return
-// immediately. Recover scales out once (and arms the trailing stop); trailing
-// then dumps the remaining free bag on a pullback. Sizes are clamped to what's
-// held, so nothing can oversell.
+// immediately. Recover scales out once to bank capital. The trailing stop is
+// ALWAYS active (recover or not): it dumps whatever is still held on a pullback
+// from the peak — a profit-protecting reversal exit, not just a free-bag trailer.
+// Sizes are clamped to what's held, so nothing can oversell.
 func (s *seller) evaluate(sig signal) []decision {
 	if sig.remaining == nil || sig.remaining.Sign() <= 0 {
 		return nil
@@ -65,9 +67,11 @@ func (s *seller) evaluate(sig signal) []decision {
 	if s.cfg.StopLossPercent > 0 && sig.gain <= -s.cfg.StopLossPercent/100 {
 		return all("stop_loss")
 	}
-	// 3. Time exit — dead/slow token, but only before we've de-risked; once on a
-	//    free bag the trailing stop governs the upside instead.
-	if !s.recovered && s.cfg.MaxHoldSeconds > 0 && sig.age >= time.Duration(s.cfg.MaxHoldSeconds)*time.Second {
+	// 3. Time exit — past the max hold, dump whatever's left. A universal
+	//    backstop: a de-risked free bag that just goes flat (never reverses enough
+	//    to trip the trailing stop, never rugs) still gets realized instead of
+	//    being held forever.
+	if s.cfg.MaxHoldSeconds > 0 && sig.age >= time.Duration(s.cfg.MaxHoldSeconds)*time.Second {
 		return all("time_exit")
 	}
 
@@ -87,8 +91,12 @@ func (s *seller) evaluate(sig signal) []decision {
 		s.recovered = true // de-risked: arm trailing even if the clamp left nothing
 	}
 
-	// 5. Trailing stop — after recover, dump the remaining free bag on a pullback.
-	if s.recovered && held.Sign() > 0 && s.cfg.TrailingStopPercent > 0 && sig.dropPeak <= -s.cfg.TrailingStopPercent/100 {
+	// 5. Trailing stop — ALWAYS active, recover or not: dump whatever is still held
+	//    on a pullback of TrailingStopPercent from the peak. Early on (peak ≈ entry)
+	//    it behaves like the stop loss; as the price ratchets up it becomes a
+	//    profit-protecting reversal exit. After a recover leg, `held` is just the
+	//    free bag, so it trails only that.
+	if held.Sign() > 0 && s.cfg.TrailingStopPercent > 0 && sig.dropPeak <= -s.cfg.TrailingStopPercent/100 {
 		out = append(out, decision{Tokens: new(big.Int).Set(held), Reason: "trailing_stop"})
 	}
 	return out

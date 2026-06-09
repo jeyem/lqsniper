@@ -65,6 +65,49 @@ func TestRecordBuyRoundTrip(t *testing.T) {
 	}
 }
 
+// The blocklist persists deployers and reads them back (what seeds the in-memory
+// blocklist after a restart). A repeat add is idempotent.
+func TestBlocklistRoundTrip(t *testing.T) {
+	st := newStore(t)
+	now := time.Now().UTC()
+
+	if err := st.AddBlockedDeployer("0xDEAD", "rug", now); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if err := st.AddBlockedDeployer("0xBEEF", "rug", now); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if err := st.AddBlockedDeployer("0xDEAD", "rug", now); err != nil { // duplicate — must not error
+		t.Fatalf("re-add: %v", err)
+	}
+
+	got, err := st.BlockedDeployers("", 10)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 blocked deployers, got %d: %v", len(got), got)
+	}
+	seen := map[string]bool{got[0]: true, got[1]: true}
+	if !seen["0xDEAD"] || !seen["0xBEEF"] {
+		t.Errorf("missing addresses: %v", got)
+	}
+
+	// Keyset pagination: a page of 1 returns the lowest address; the next page,
+	// keyed off it, returns the rest; then it's exhausted. ("0xBEEF" < "0xDEAD")
+	p1, _ := st.BlockedDeployers("", 1)
+	if len(p1) != 1 || p1[0] != "0xBEEF" {
+		t.Fatalf("page 1: want [0xBEEF], got %v", p1)
+	}
+	p2, _ := st.BlockedDeployers(p1[0], 1)
+	if len(p2) != 1 || p2[0] != "0xDEAD" {
+		t.Fatalf("page 2: want [0xDEAD], got %v", p2)
+	}
+	if last, _ := st.BlockedDeployers(p2[0], 1); len(last) != 0 {
+		t.Fatalf("page 3: want empty, got %v", last)
+	}
+}
+
 // Tiered exit: a partial sell shrinks remaining but keeps the position open; the
 // final sell drains it and closes the position. Both sells are recorded.
 func TestTieredExit(t *testing.T) {

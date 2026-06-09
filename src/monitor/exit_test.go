@@ -59,7 +59,7 @@ func TestRecoverSizing(t *testing.T) {
 		t.Errorf("recover size: got %s want ~%s", d.Tokens, want)
 	}
 	if !s.recovered {
-		t.Error("recover should arm the trailing stop")
+		t.Error("recover leg should set recovered (fires once)")
 	}
 }
 
@@ -70,10 +70,12 @@ func TestTrailingAfterRecover(t *testing.T) {
 	rec := only(t, s.evaluate(signal{gain: 1.2, dropPeak: 0, price: 2.2e-5, remaining: e18(10000)}), "recover")
 	held := new(big.Int).Sub(e18(10000), rec.Tokens)
 
-	// Before recover, trailing must not arm: a fresh seller seeing only a drop does nothing.
+	// Trailing is unconditional: even before any recover, a 25%+ pullback from the
+	// peak dumps the WHOLE position (the full 10,000 still held).
 	fresh := newSeller(defaultExit(), big.NewInt(1e17))
-	if ds := fresh.evaluate(signal{gain: 0.5, dropPeak: -0.30, price: 1.5e-5, remaining: e18(10000)}); len(ds) != 0 {
-		t.Fatalf("trailing must not fire before recover, got %+v", ds)
+	d0 := only(t, fresh.evaluate(signal{gain: 0.5, dropPeak: -0.30, price: 1.5e-5, remaining: e18(10000)}), "trailing_stop")
+	if d0.Tokens.Cmp(e18(10000)) != 0 {
+		t.Errorf("trailing before recover should dump all 10000, got %s", d0.Tokens)
 	}
 
 	// Now a 30% drop from peak on the de-risked seller dumps the bag.
@@ -97,17 +99,19 @@ func TestStopLoss(t *testing.T) {
 	only(t, s.evaluate(signal{gain: -0.30, price: 7e-6, remaining: e18(10000)}), "stop_loss")
 }
 
-// Time exit fires for a stalled token before de-risking, but not after.
+// Time exit is a universal backstop: it fires for a stalled token, and still
+// fires on a de-risked free bag that goes flat (so it can't be held forever).
 func TestTimeExit(t *testing.T) {
 	s := newSeller(defaultExit(), big.NewInt(1e17))
 	only(t, s.evaluate(signal{gain: 0.05, price: 1.05e-5, age: 200 * time.Second, remaining: e18(10000)}), "time_exit")
 
-	// Once recovered, an old age no longer forces an exit — trailing governs.
+	// After recover, an old, flat bag (no trailing trip, no rug) still time-exits.
 	done := newSeller(defaultExit(), big.NewInt(1e17))
 	rec := only(t, done.evaluate(signal{gain: 1.2, price: 2.2e-5, remaining: e18(10000)}), "recover")
 	held := new(big.Int).Sub(e18(10000), rec.Tokens)
-	if ds := done.evaluate(signal{gain: 1.1, dropPeak: -0.05, price: 2.1e-5, age: 999 * time.Second, remaining: held}); len(ds) != 0 {
-		t.Errorf("time exit must not fire after recover, got %+v", ds)
+	d := only(t, done.evaluate(signal{gain: 1.1, dropPeak: -0.05, price: 2.1e-5, age: 999 * time.Second, remaining: held}), "time_exit")
+	if d.Tokens.Cmp(held) != 0 {
+		t.Errorf("time exit should dump the whole free bag %s, got %s", held, d.Tokens)
 	}
 }
 

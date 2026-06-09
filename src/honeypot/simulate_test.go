@@ -42,10 +42,7 @@ func TestBalanceSlotKey(t *testing.T) {
 // TestCallSelectors verifies each packed call begins with the correct 4-byte
 // selector, catching any typo in the ABI signatures.
 func TestCallSelectors(t *testing.T) {
-	sim, err := New(nil) // New only parses the ABI; no client needed
-	if err != nil {
-		t.Fatalf("new: %v", err)
-	}
+	sim := New(nil) // ABI is parsed at package load; no client needed
 	addr := common.HexToAddress("0x1")
 	cases := []struct {
 		method string

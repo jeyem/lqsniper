@@ -91,18 +91,26 @@ const abiJSON = `[
 // can fund simSender with the base — detected once per token, then reused).
 type Simulator struct {
 	client *ethclient.Client
-	abi    abi.ABI
 
 	mu    sync.Mutex
 	slots map[common.Address]uint64 // base token → balances storage slot
 }
 
-func New(client *ethclient.Client) (*Simulator, error) {
-	parsed, err := abi.JSON(strings.NewReader(abiJSON))
+// parsedABI is parsed once at load from the hardcoded abiJSON. A failure could
+// only mean that constant is malformed — a programmer error — so it panics,
+// rather than forcing every caller to thread an impossible parse error through.
+var parsedABI = mustParseABI(abiJSON)
+
+func mustParseABI(s string) abi.ABI {
+	parsed, err := abi.JSON(strings.NewReader(s))
 	if err != nil {
-		return nil, fmt.Errorf("honeypot: parse ABI: %w", err)
+		panic("honeypot: invalid hardcoded ABI: " + err.Error())
 	}
-	return &Simulator{client: client, abi: parsed, slots: map[common.Address]uint64{}}, nil
+	return parsed
+}
+
+func New(client *ethclient.Client) *Simulator {
+	return &Simulator{client: client, slots: map[common.Address]uint64{}}
 }
 
 // baseSlot returns the balances storage slot for a base token, detecting it once
@@ -249,7 +257,7 @@ func (s *Simulator) Simulate(ctx context.Context, router, base, target common.Ad
 // call packs one method into a simCall from simSender. value may be nil for
 // non-payable calls.
 func (s *Simulator) call(to common.Address, value *big.Int, method string, args ...any) (simCall, error) {
-	data, err := s.abi.Pack(method, args...)
+	data, err := parsedABI.Pack(method, args...)
 	if err != nil {
 		return simCall{}, fmt.Errorf("honeypot: pack %s: %w", method, err)
 	}

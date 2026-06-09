@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/core/types"
@@ -11,6 +10,7 @@ import (
 	"lqsniper/src/cache"
 	"lqsniper/src/config"
 	"lqsniper/src/decoder"
+	"lqsniper/src/executor"
 	"lqsniper/src/store"
 )
 
@@ -24,51 +24,38 @@ type Pipeline struct {
 }
 
 // New builds the pipeline. Stage order IS the funnel: cheap gates first, RPC
-// enrichment only for survivors. Adding a check later (e.g. honeypot) is one
-// line in this slice.
+// enrichment only for survivors, the terminal trading stage last. Every stage
+// constructor is total (no errors), so the funnel reads as one plain list.
 func New(
 	client *ethclient.Client,
 	decoders []decoder.Decoder,
 	cfg *config.Config,
 	tokenCache *cache.TokenCache,
+	blocklist *cache.Blocklist,
 	st *store.Store,
-) (*Pipeline, error) {
-	chainCfg, err := cfg.ActiveChain()
-	if err != nil {
-		return nil, err
-	}
-
-	// Two views of the base tokens: symbol-only for decode direction resolution,
-	// full config for reserve-range and display.
-	baseTokens := make(map[string]string)
-	baseTokenMap := make(map[string]config.BaseToken)
-	for _, bt := range chainCfg.BaseTokens {
-		key := strings.ToLower(bt.Address)
-		baseTokens[key] = bt.Symbol
-		baseTokenMap[key] = bt
-	}
-
-	// Factory address → config, so the honeypot stage can find the router and tax
-	// ceiling for whichever factory emitted the pair.
-	factoryMap := make(map[string]config.FactoryConfig)
-	for _, f := range chainCfg.Factories {
-		factoryMap[strings.ToLower(f.Address)] = f
-	}
-
-	honeypotStage, err := NewHoneypotStage(client, baseTokenMap, factoryMap)
-	if err != nil {
-		return nil, err
-	}
-
+	exec *executor.Executor,
+	ledger *executor.Ledger,
+) *Pipeline {
 	return &Pipeline{stages: []Stage{
-		NewDecodeStage(decoders, baseTokens),
-		NewReserveStage(client, baseTokenMap),
+		NewDecodeStage(decoders, cfg),
+		NewReserveStage(client, cfg),
 		NewTokenStage(client, tokenCache),
-		NewScoreStage(client, baseTokenMap),
-		honeypotStage,
-		NewOutputStage(client, baseTokenMap),
-		NewSandboxStage(client, baseTokenMap, cfg.Exit, st),
-	}}, nil
+		NewScoreStage(client, cfg, blocklist),
+		NewLPCheckStage(client, cfg),
+		NewHoneypotStage(client, cfg),
+		NewOutputStage(client, cfg),
+		tradingStage(client, cfg, st, blocklist, exec, ledger),
+	}}
+}
+
+// tradingStage is the terminal stage that acts on survivors: paper (sandbox) by
+// default, or the real executor when sandbox is off. The executor and ledger are
+// non-nil only in live mode.
+func tradingStage(client *ethclient.Client, cfg *config.Config, st *store.Store, blocklist *cache.Blocklist, exec *executor.Executor, ledger *executor.Ledger) Stage {
+	if cfg.Execution.IsSandbox() {
+		return NewSandboxStage(client, cfg, st, blocklist)
+	}
+	return NewLiveStage(client, cfg, st, blocklist, exec, ledger)
 }
 
 // Run processes one raw PairCreated log through every stage in order. The first

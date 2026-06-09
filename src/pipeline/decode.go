@@ -5,6 +5,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/core/types"
 
+	"lqsniper/src/config"
 	"lqsniper/src/decoder"
 )
 
@@ -16,8 +17,8 @@ type DecodeStage struct {
 	baseTokens map[string]string // lowercase base address → symbol, for direction resolution
 }
 
-func NewDecodeStage(decoders []decoder.Decoder, baseTokens map[string]string) *DecodeStage {
-	return &DecodeStage{decoders: decoders, baseTokens: baseTokens}
+func NewDecodeStage(decoders []decoder.Decoder, cfg *config.Config) *DecodeStage {
+	return &DecodeStage{decoders: decoders, baseTokens: cfg.Chain.BaseSymbols()}
 }
 
 func (s *DecodeStage) Name() string { return "decode" }

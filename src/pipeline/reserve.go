@@ -32,8 +32,8 @@ type ReserveStage struct {
 	baseTokenMap map[string]config.BaseToken // lowercase base address → token config
 }
 
-func NewReserveStage(client *ethclient.Client, baseTokenMap map[string]config.BaseToken) *ReserveStage {
-	return &ReserveStage{client: client, baseTokenMap: baseTokenMap}
+func NewReserveStage(client *ethclient.Client, cfg *config.Config) *ReserveStage {
+	return &ReserveStage{client: client, baseTokenMap: cfg.Chain.BaseTokenMap()}
 }
 
 func (s *ReserveStage) Name() string { return "reserve" }
@@ -58,14 +58,20 @@ func (s *ReserveStage) Process(ctx context.Context, c *Candidate) (bool, string)
 		return false, "base token not in config"
 	}
 
-	reserveFloat, _ := new(big.Float).SetInt(reserves.ReserveBase).Float64()
-	reserveNormal := reserveFloat / math.Pow(10, float64(bt.Decimals))
+	reserveNormal := normalizedReserve(reserves.ReserveBase, bt)
 	if reserveNormal < bt.MinReserve || reserveNormal > bt.MaxReserve {
 		return false, fmt.Sprintf("%s reserve=%.4f range=%.1f-%.1f",
 			bt.Symbol, reserveNormal, bt.MinReserve, bt.MaxReserve)
 	}
 
 	return true, ""
+}
+
+// normalizedReserve scales a base reserve down by the base token's decimals to a
+// human float for range checks.
+func normalizedReserve(reserveBase *big.Int, bt config.BaseToken) float64 {
+	f, _ := new(big.Float).SetInt(reserveBase).Float64()
+	return f / math.Pow(10, float64(bt.Decimals))
 }
 
 // waitForLiquidity subscribes to the pair's Sync events and blocks until the

@@ -8,23 +8,29 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 
+	"lqsniper/src/cache"
 	"lqsniper/src/config"
 )
 
 // Suspicion weights and thresholds. Hardcoded for now — once these prove out
 // against real traffic they can move to a filters: config block.
 const (
-	scoreRoundReserve = 2 // base reserve is an exact round integer (e.g. 3000)
-	scoreDuplicate    = 3 // identical reserves seen repeatedly in the window
-	scoreSameBlock    = 3 // target token deployed in the same block as the pair
+	scoreRoundReserve   = 2 // base reserve is an exact round integer (e.g. 3000)
+	scoreDuplicate      = 3 // identical reserves seen repeatedly in the window
+	scoreSameBlock      = 3 // target token deployed in the same block as the pair
+	scoreRepeatDeployer = 5 // launcher EOA already minted in the window — clone farm; weighted to skip on its own
 
 	suspiciousThreshold = 3 // 3-4 → printed but flagged suspicious
 	noiseThreshold      = 5 // >= 5 → skipped as noise
 
 	dupWindow    = 5 * time.Minute // how long a reserve fingerprint is "recent"
 	dupThreshold = 2               // seen this many times in the window → duplicate
+
+	deployerWindow          = 30 * time.Minute // how long a launcher EOA is "recent" for repeat detection
+	deployerRepeatThreshold = 2                // a deployer seen this many times in the window → repeat
 )
 
 // Signal is one suspicion signal that fired, with the points it contributed.
@@ -40,10 +46,11 @@ type Signal struct {
 type ScoreStage struct {
 	scorer       *Scorer
 	baseTokenMap map[string]config.BaseToken
+	blocklist    *cache.Blocklist // deployers banned after a rug — hard skip
 }
 
-func NewScoreStage(client *ethclient.Client, baseTokenMap map[string]config.BaseToken) *ScoreStage {
-	return &ScoreStage{scorer: newScorer(client), baseTokenMap: baseTokenMap}
+func NewScoreStage(client *ethclient.Client, cfg *config.Config, blocklist *cache.Blocklist) *ScoreStage {
+	return &ScoreStage{scorer: newScorer(client), baseTokenMap: cfg.Chain.BaseTokenMap(), blocklist: blocklist}
 }
 
 func (s *ScoreStage) Name() string { return "score" }
@@ -58,6 +65,11 @@ func (s *ScoreStage) Process(ctx context.Context, c *Candidate) (bool, string) {
 	c.Score = total
 	c.Signals = hits
 
+	// A deployer we've been rugged by before is a definitive skip, independent of
+	// the suspicion score. score() set c.Deployer if it could fetch the launcher.
+	if c.Deployer != (common.Address{}) && s.blocklist.Has(c.Deployer.Hex()) {
+		return false, "blocklisted deployer " + c.Deployer.Hex()
+	}
 	if total >= noiseThreshold {
 		return false, fmt.Sprintf("score=%d %s", total, formatHits(hits))
 	}
@@ -69,12 +81,17 @@ func (s *ScoreStage) Process(ctx context.Context, c *Candidate) (bool, string) {
 // threshold — one RPC signal (same-block deploy). It owns the duplicate-reserve
 // tracker and the client for the expensive tier.
 type Scorer struct {
-	client  *ethclient.Client
-	tracker *reserveTracker
+	client    *ethclient.Client
+	tracker   *cache.WindowCounter // duplicate-reserve fingerprints
+	deployers *cache.WindowCounter // launcher EOAs, for repeat-deployer detection
 }
 
 func newScorer(client *ethclient.Client) *Scorer {
-	return &Scorer{client: client, tracker: newReserveTracker(dupWindow)}
+	return &Scorer{
+		client:    client,
+		tracker:   cache.NewWindowCounter(dupWindow),
+		deployers: cache.NewWindowCounter(deployerWindow),
+	}
 }
 
 // score returns the total suspicion score and the signals that fired. bt is the
@@ -90,17 +107,28 @@ func (s *Scorer) score(ctx context.Context, c *Candidate, bt config.BaseToken, n
 	if isRoundInteger(baseNorm) {
 		hits = append(hits, Signal{"round_reserve", scoreRoundReserve})
 	}
-	if s.tracker.record(fingerprint(bt.Symbol, baseNorm, targetNorm), now) >= dupThreshold {
+	if s.tracker.Record(fingerprint(bt.Symbol, baseNorm, targetNorm), now) >= dupThreshold {
 		hits = append(hits, Signal{"dup_reserve", scoreDuplicate})
 	}
 
 	total := sumPoints(hits)
 	if total >= noiseThreshold {
-		return total, hits // already noise on free signals — skip the eth_call
+		return total, hits // already noise on free signals — skip the eth_calls
 	}
 
-	// Tier 2 — expensive, 1 RPC, only for survivors still under the threshold.
-	if s.sameBlockDeploy(ctx, c) {
+	// Tier 2 — RPC signals, only for survivors still under the threshold.
+	// Repeat deployer: the launcher EOA (tx.from) already minted a token in the
+	// window. A spammer farms clones from one wallet — amount jitter and time
+	// spread fool the reserve fingerprint, but the deployer is stable — so a
+	// repeat is decisive on its own, weighted to reach the noise threshold.
+	if dep, ok := s.deployer(ctx, c); ok {
+		c.Deployer = dep // carried to the position so the monitor can blocklist on a rug
+		if s.deployers.Record(dep.Hex(), now) >= deployerRepeatThreshold {
+			hits = append(hits, Signal{"repeat_deployer", scoreRepeatDeployer})
+			total += scoreRepeatDeployer
+		}
+	}
+	if total < noiseThreshold && s.sameBlockDeploy(ctx, c) {
 		hits = append(hits, Signal{"same_block", scoreSameBlock})
 		total += scoreSameBlock
 	}
@@ -139,6 +167,22 @@ func (s *Scorer) sameBlockDeploy(ctx context.Context, c *Candidate) bool {
 		return false
 	}
 	return len(code) == 0
+}
+
+// deployer returns the launcher EOA — the sender of the pair-creation tx — via
+// one eth_getTransactionByHash. Fail-open: any RPC error or a missing/zero
+// sender returns ok=false, so we never add suspicion on uncertain data.
+func (s *Scorer) deployer(ctx context.Context, c *Candidate) (common.Address, bool) {
+	var tx struct {
+		From common.Address `json:"from"`
+	}
+	if err := s.client.Client().CallContext(ctx, &tx, "eth_getTransactionByHash", c.Raw.TxHash); err != nil {
+		return common.Address{}, false
+	}
+	if tx.From == (common.Address{}) {
+		return common.Address{}, false
+	}
+	return tx.From, true
 }
 
 // isRoundInteger reports whether f is a positive whole number (no fractional

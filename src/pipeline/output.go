@@ -22,8 +22,8 @@ type OutputStage struct {
 	baseTokenMap map[string]config.BaseToken
 }
 
-func NewOutputStage(client *ethclient.Client, baseTokenMap map[string]config.BaseToken) *OutputStage {
-	return &OutputStage{client: client, baseTokenMap: baseTokenMap}
+func NewOutputStage(client *ethclient.Client, cfg *config.Config) *OutputStage {
+	return &OutputStage{client: client, baseTokenMap: cfg.Chain.BaseTokenMap()}
 }
 
 func (s *OutputStage) Name() string { return "output" }
